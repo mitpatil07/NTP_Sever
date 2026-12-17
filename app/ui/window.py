@@ -13,7 +13,8 @@ from .. import system
 from ..client import SyncClient
 from ..clock import SystemClock
 from ..config import (APP_NAME, APP_VERSION, EXCELLENT_MS, GOOD_MS, NTP_PORT,
-                      SYNC_INTERVAL_S)
+                      SYNC_INTERVAL_S, UPSTREAM_NTP_HOST, UPSTREAM_NTP_PORT,
+                      UPSTREAM_SYNC_INTERVAL_S)
 from ..discovery import find_masters
 from ..master import MasterServer
 from .styles import QSS
@@ -88,6 +89,7 @@ class MainWindow(QMainWindow):
         self.bridge.event.connect(self.log)
         self.bridge.client_state.connect(self.on_client_state)
         self.master = None
+        self.master_sync = None
         self.client = None
         self.role = None
         self.w32_paused = False
@@ -104,7 +106,7 @@ class MainWindow(QMainWindow):
         self.log("info", "Welcome. Pick a role: Master (the PC whose time everyone copies) "
                          "or Client (follows the master).")
         if not system.is_admin():
-            self.log("warn", "Not running as Administrator - clients need it to change the clock.")
+            self.log("warn", "Not running as Administrator - master and client clock sync need it.")
         self.select_role(self.settings.get("role") or "client")
 
     # ------------------------------------------------------------------ build
@@ -348,7 +350,7 @@ class MainWindow(QMainWindow):
 
     def start_master(self):
         if not system.is_admin():
-            self.log("warn", "Not Administrator: firewall rule may be missing; clients might not reach this PC.")
+            self.log("warn", "Not Administrator: firewall access may be limited and master clock sync needs it.")
         self.set_busy(True)
         self.log("info", "Starting master...")
 
@@ -371,16 +373,28 @@ class MainWindow(QMainWindow):
                           "Ports %d / %d are busy or blocked.\n\n%s" % (NTP_PORT, NTP_PORT + 1, e))
                 return
             self.master = server
+            self.master_sync = SyncClient(
+                self.clock,
+                on_event=lambda lvl, msg: self.bridge.event.emit(lvl, msg),
+                ntp_port=UPSTREAM_NTP_PORT,
+                control_port=None,
+                peer_name="NTP server")
+            self.master_sync.start(UPSTREAM_NTP_HOST, UPSTREAM_SYNC_INTERVAL_S)
             self.master_btn.setText("Stop Master")
             self.master_btn.setObjectName("danger")
             self.master_btn.setStyle(self.master_btn.style())
             self.set_status("MASTER", "Serving time", "ok")
             self.log("ok", "Master started on %s (time port %d)." % (self.selected_ip(), NTP_PORT))
+            self.log("info", "Syncing master clock from %s (UDP %d)."
+                     % (UPSTREAM_NTP_HOST, UPSTREAM_NTP_PORT))
             self.set_busy(False)
 
         self.run_job(prep, after)
 
     def stop_master(self):
+        if self.master_sync:
+            self.master_sync.stop()
+            self.master_sync = None
         self.master.stop()
         self.master = None
         self.master_btn.setText("Start Master")
@@ -585,6 +599,8 @@ class MainWindow(QMainWindow):
                 f.write(self.log_view.toPlainText())
 
     def closeEvent(self, event):
+        if self.master_sync:
+            self.master_sync.stop()
         if self.master:
             self.master.stop()
         if self.client:

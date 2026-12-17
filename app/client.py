@@ -1,4 +1,4 @@
-"""Client PC: keeps this PC's clock locked to the master."""
+"""Synchronize this PC's clock with an NTP server."""
 import socket
 import threading
 import time
@@ -15,12 +15,13 @@ class SyncError(Exception):
 
 class SyncClient:
     def __init__(self, clock, on_event=None, on_state=None,
-                 ntp_port=NTP_PORT, control_port=CONTROL_PORT):
+                 ntp_port=NTP_PORT, control_port=CONTROL_PORT, peer_name="master"):
         self.clock = clock
         self.on_event = on_event or (lambda level, msg: None)
         self.on_state = on_state or (lambda state: None)
         self.ntp_port = ntp_port
         self.control_port = control_port
+        self.peer_name = peer_name
         self._stop = threading.Event()
         self._thread = None
         self.master_ip = None
@@ -103,55 +104,71 @@ class SyncClient:
     def _run(self):
         connected = False
         fails = 0
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            sock.connect((self.master_ip, self.ntp_port))
-            while not self._stop.is_set():
+        while not self._stop.is_set():
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
                 try:
-                    offset, delay, applied = self._check_and_correct(sock)
-                except SyncError as e:
+                    sock.connect((self.master_ip, self.ntp_port))
+                except OSError as e:
                     fails += 1
                     if fails == 1 and not connected:
-                        self.on_event("warn", "Waiting for master %s: %s" % (self.master_ip, e))
+                        self.on_event("warn", "Waiting for %s %s: %s"
+                                      % (self.peer_name, self.master_ip, e))
                     if fails >= FAILS_BEFORE_LOST:
                         if connected:
-                            self.on_event("error", "Lost connection to master: %s" % e)
+                            self.on_event("error", "Lost connection to %s: %s"
+                                          % (self.peer_name, e))
                         connected = False
                         self.on_state({"connected": False, "message": str(e),
                                        "syncs": self.syncs})
-                except OSError as e:
-                    # e.g. the clock could not be changed (not Administrator)
-                    self.on_event("error", "Cannot adjust clock: %s" % e)
-                    self.on_state({"connected": False, "message": str(e),
-                                   "syncs": self.syncs})
-                    self._stop.wait(self.interval)
-                    continue
                 else:
-                    fails = 0
-                    self.syncs += 1
-                    if not connected:
-                        connected = True
-                        self.on_event("ok", "Connected to master %s" % self.master_ip)
-                    if abs(applied) >= 0.001:
-                        self.on_event("info", "Clock corrected by %+.3f ms (now within %+.3f ms)"
-                                      % (applied * 1000, offset * 1000))
-                    elif self.syncs % 15 == 0:
-                        self.on_event("info", "In sync: offset %+.3f ms, round trip %.2f ms"
-                                      % (offset * 1000, delay * 1000))
-                    self.on_state({"connected": True, "offset_ms": offset * 1000,
-                                   "delay_ms": delay * 1000, "syncs": self.syncs,
-                                   "last_sync": time.time(), "applied_ms": applied * 1000})
-                    self._send_control({"t": "report", "name": socket.gethostname(),
-                                        "offset_ms": offset * 1000,
-                                        "delay_ms": delay * 1000})
-                self._stop.wait(self.interval)
-        except OSError as e:
-            self.on_event("error", "Client network error: %s" % e)
-            self.on_state({"connected": False, "message": str(e), "syncs": self.syncs})
-        finally:
-            sock.close()
+                    try:
+                        offset, delay, applied = self._check_and_correct(sock)
+                    except SyncError as e:
+                        fails += 1
+                        if fails == 1 and not connected:
+                            self.on_event("warn", "Waiting for %s %s: %s"
+                                          % (self.peer_name, self.master_ip, e))
+                        if fails >= FAILS_BEFORE_LOST:
+                            if connected:
+                                self.on_event("error", "Lost connection to %s: %s"
+                                              % (self.peer_name, e))
+                            connected = False
+                            self.on_state({"connected": False, "message": str(e),
+                                           "syncs": self.syncs})
+                    except OSError as e:
+                        # e.g. the clock could not be changed (not Administrator)
+                        self.on_event("error", "Cannot adjust clock: %s" % e)
+                        self.on_state({"connected": False, "message": str(e),
+                                       "syncs": self.syncs})
+                        connected = False
+                    else:
+                        fails = 0
+                        self.syncs += 1
+                        if not connected:
+                            connected = True
+                            self.on_event("ok", "Connected to %s %s"
+                                          % (self.peer_name, self.master_ip))
+                        if abs(applied) >= 0.001:
+                            self.on_event("info", "Clock corrected by %+.3f ms (now within %+.3f ms)"
+                                          % (applied * 1000, offset * 1000))
+                        elif self.syncs % 15 == 0:
+                            self.on_event("info", "In sync: offset %+.3f ms, round trip %.2f ms"
+                                          % (offset * 1000, delay * 1000))
+                        self.on_state({"connected": True, "offset_ms": offset * 1000,
+                                       "delay_ms": delay * 1000, "syncs": self.syncs,
+                                       "last_sync": time.time(), "applied_ms": applied * 1000})
+                        if self.control_port is not None:
+                            self._send_control({"t": "report", "name": socket.gethostname(),
+                                                "offset_ms": offset * 1000,
+                                                "delay_ms": delay * 1000})
+            finally:
+                sock.close()
+            self._stop.wait(self.interval)
 
     def _send_control(self, msg):
+        if self.control_port is None:
+            return
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
                 s.sendto(protocol.encode(msg), (self.master_ip, self.control_port))

@@ -5,9 +5,10 @@ clock locked to the master, and the master shows every client's offset live.
 
 ## How it works
 
-* **Master** runs its own NTP time server (real NTP v4 packets, UDP 12300) and
-  a small control listener (UDP 12301) for discovery and client reports.
-  The master's clock is the reference - it is never changed.
+* **Master** syncs its PC clock from `pool.ntp.org` over NTP (UDP 123), then
+  runs its own NTP time server (UDP 12300) and a small control listener
+  (UDP 12301) for discovery and client reports. If the pool is unavailable,
+  it continues serving its local clock.
 * **Client** asks the master for the time 8 times (best = lowest network delay),
   calculates its offset with the standard NTP formula, and **steps its own clock**
   with sub-millisecond precision (`GetSystemTimePreciseAsFileTime` +
@@ -23,7 +24,7 @@ clock locked to the master, and the master shows every client's offset live.
 2. Copy the same exe to all PCs.
 3. **PC 1:** choose **MASTER** -> **Start Master**. Note the local IP shown.
 4. **Other PCs:** choose **CLIENT** -> **Find Master** -> **Yes** (or type the IP and press
-   **Connect**).
+   **Connect**). Clients continue to sync from the master, not the public pool.
 5. Check: "Connected to master: YES", small offset (e.g. +0.04 ms), and the live
    clocks show the same milliseconds. The master's table lists every client.
 
@@ -45,6 +46,7 @@ cable and keep the master PC idle.
 ## Network notes
 
 * All PCs on the same network/subnet. Turn off "AP/client isolation" in the router.
+* The master needs internet access to sync from `pool.ntp.org` over outbound UDP 123.
 * Firewall: the app adds one inbound rule for itself (UDP, local subnet only).
 * If **Find Master** fails (some routers block broadcast) it scans the /24 subnet
   automatically; otherwise type the master IP.
