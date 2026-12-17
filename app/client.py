@@ -95,7 +95,7 @@ class SyncClient:
             if not check:
                 break
             offset, delay = min(check, key=lambda s: s[1])
-            if abs(offset) <= 0.001:
+            if abs(offset) <= DEADBAND_S:
                 break
         return offset, delay, applied
 
