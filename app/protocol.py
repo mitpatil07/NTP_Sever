@@ -72,14 +72,19 @@ def offset_and_delay(t1, t2, t3, t4):
 
 # ---- control messages -------------------------------------------------------
 def encode(msg):
-    return json.dumps(dict(msg, app=_APP_ID, v=1)).encode()
+    if not isinstance(msg, dict):
+        raise TypeError("control message must be a dictionary")
+    return json.dumps(dict(msg, app=_APP_ID, v=1),
+                      separators=(",", ":")).encode("utf-8")
 
 
 def decode(data):
     try:
         msg = json.loads(data.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return None
-    if not isinstance(msg, dict) or msg.get("app") != _APP_ID:
+    if not isinstance(msg, dict):
+        return None
+    if msg.get("app") != _APP_ID or msg.get("v") != 1:
         return None
     return msg

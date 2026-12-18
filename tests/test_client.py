@@ -53,6 +53,14 @@ class SyncClientTests(unittest.TestCase):
 
         socket_factory.assert_not_called()
 
+    def test_control_reporting_requires_master_address(self):
+        client = SyncClient(AdjustableClock(), control_port=12301)
+
+        with patch("app.client.socket.socket") as socket_factory:
+            client._send_control({"t": "report"})
+
+        socket_factory.assert_not_called()
+
     def test_initial_correction_verifies_to_deadband(self):
         clock = AdjustableClock()
         client = SyncClient(clock)

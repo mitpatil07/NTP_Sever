@@ -219,6 +219,19 @@ class MainWindow(QMainWindow):
         self.served_lbl = label("Requests served: 0", "stat")
         row.addWidget(self.served_lbl)
         lay.addLayout(row)
+        relay_row = QHBoxLayout()
+        self.master_relay = QCheckBox("Relay this master to devices on other networks")
+        self.master_relay.setChecked(bool(self.settings.get("master_relay", False)))
+        relay_row.addWidget(self.master_relay)
+        relay_row.addWidget(QLabel("Relay host"))
+        self.master_relay_host = QLineEdit(self.settings.get("relay_host", ""))
+        self.master_relay_host.setPlaceholderText("relay.example.net")
+        relay_row.addWidget(self.master_relay_host, 1)
+        relay_row.addWidget(QLabel("Token"))
+        self.master_relay_token = QLineEdit(self.settings.get("relay_token", ""))
+        self.master_relay_token.setEchoMode(QLineEdit.Password)
+        relay_row.addWidget(self.master_relay_token, 1)
+        lay.addLayout(relay_row)
         lay.addWidget(label("CONNECTED CLIENTS", "caption"))
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(
@@ -234,6 +247,12 @@ class MainWindow(QMainWindow):
     def _client_page(self):
         frame, lay = card()
         lay.addWidget(label("CLIENT CONNECTION", "caption"))
+        relay_row = QHBoxLayout()
+        relay_row.addWidget(QLabel("Relay host"))
+        self.relay_host_input = QLineEdit(self.settings.get("relay_host", ""))
+        self.relay_host_input.setPlaceholderText("relay.example.net")
+        relay_row.addWidget(self.relay_host_input, 1)
+        lay.addLayout(relay_row)
         row = QHBoxLayout()
         self.ip_input = QLineEdit(self.settings.get("master_ip", ""))
         self.ip_input.setPlaceholderText("Master PC IP address, e.g. 192.168.1.10")
@@ -351,6 +370,12 @@ class MainWindow(QMainWindow):
     def start_master(self):
         if not system.is_admin():
             self.log("warn", "Not Administrator: firewall access may be limited and master clock sync needs it.")
+        relay_enabled = self.master_relay.isChecked()
+        relay_host = self.master_relay_host.text().strip()
+        relay_token = self.master_relay_token.text().strip() or None
+        self.settings.update(master_relay=relay_enabled, relay_host=relay_host,
+                             relay_token=relay_token)
+        system.save_settings(self.settings)
         self.set_busy(True)
         self.log("info", "Starting master...")
 
@@ -365,7 +390,11 @@ class MainWindow(QMainWindow):
             if fw_error:
                 self.log("warn", "Firewall rule not added (%s). Allow the program if Windows asks." % fw_error)
             try:
-                server = MasterServer(self.clock, lambda lvl, msg: self.bridge.event.emit(lvl, msg))
+                server = MasterServer(
+                    self.clock,
+                    lambda lvl, msg: self.bridge.event.emit(lvl, msg),
+                    relay_host=relay_host if relay_enabled else None,
+                    relay_token=relay_token)
                 server.start()
             except OSError as e:
                 self.set_busy(False)
@@ -387,6 +416,8 @@ class MainWindow(QMainWindow):
             self.log("ok", "Master started on %s (time port %d)." % (self.selected_ip(), NTP_PORT))
             self.log("info", "Syncing master clock from %s (UDP %d)."
                      % (UPSTREAM_NTP_HOST, UPSTREAM_NTP_PORT))
+            if relay_enabled:
+                self.log("info", "Cross-network relay enabled: %s" % relay_host)
             self.set_busy(False)
 
         self.run_job(prep, after)
@@ -432,7 +463,9 @@ class MainWindow(QMainWindow):
         self.set_busy(True)
         self.log("info", "Searching the network for a master PC...")
         ips = list(self.ips)
-        self.run_job(lambda: find_masters(ips), self.masters_found,
+        relay_host = self.relay_host_input.text().strip()
+        relay_hosts = [relay_host] if relay_host else None
+        self.run_job(lambda: find_masters(ips, relay_hosts=relay_hosts), self.masters_found,
                      lambda m: (self.set_busy(False), self.fail("Search failed", m)))
 
     def masters_found(self, found):
@@ -469,11 +502,19 @@ class MainWindow(QMainWindow):
 
     def connect_client(self):
         raw = self.ip_input.text().strip()
+        relay_host = self.relay_host_input.text().strip()
+        if relay_host and not raw:
+            raw = relay_host
         try:
             ip = str(ipaddress.IPv4Address(raw))
         except ValueError:
-            QMessageBox.warning(self, "Master IP", "Enter a valid master IP address, e.g. 192.168.1.10")
-            return
+            try:
+                ip = socket.gethostbyname(raw)
+                ipaddress.IPv4Address(ip)
+            except (OSError, socket.gaierror, ipaddress.AddressValueError):
+                QMessageBox.warning(self, "Master IP",
+                                    "Enter a valid master IP or relay hostname.")
+                return
         if ip in self.ips:
             QMessageBox.warning(self, "Master IP", "That is this PC's own IP. Enter the MASTER PC's IP.")
             return
@@ -485,7 +526,8 @@ class MainWindow(QMainWindow):
             return
         interval = self.interval.value()
         pause = self.pause_w32.isChecked()
-        self.settings.update(master_ip=ip, interval=interval, pause_w32=pause)
+        self.settings.update(master_ip=ip, interval=interval, pause_w32=pause,
+                             relay_host=relay_host)
         system.save_settings(self.settings)
         self.set_busy(True)
         self.log("info", "Connecting to master %s..." % ip)
@@ -517,6 +559,7 @@ class MainWindow(QMainWindow):
             self.connect_btn.setObjectName("danger")
             self.connect_btn.setStyle(self.connect_btn.style())
             self.ip_input.setEnabled(False)
+            self.relay_host_input.setEnabled(False)
             self.interval.setEnabled(False)
             self.pause_w32.setEnabled(False)
             self.set_link("wait")
@@ -543,6 +586,7 @@ class MainWindow(QMainWindow):
             self.connect_btn.setObjectName("primary")
             self.connect_btn.setStyle(self.connect_btn.style())
             self.ip_input.setEnabled(True)
+            self.relay_host_input.setEnabled(True)
             self.interval.setEnabled(True)
             self.pause_w32.setEnabled(True)
             self.set_link("bad")

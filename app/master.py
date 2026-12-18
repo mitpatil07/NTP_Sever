@@ -2,9 +2,11 @@
 import socket
 import threading
 import time
+import math
 
 from . import protocol
-from .config import CLIENT_TIMEOUT_S, CONTROL_PORT, NTP_PORT
+from .config import (CLIENT_TIMEOUT_S, CONTROL_PORT, NTP_PORT,
+                     RELAY_REGISTER_INTERVAL_S)
 
 def _no_conn_reset(sock):
     """Windows raises WSAECONNRESET on UDP sockets after ICMP errors; turn that off."""
@@ -16,12 +18,18 @@ def _no_conn_reset(sock):
 
 class MasterServer:
     def __init__(self, clock, on_event=None, ntp_port=NTP_PORT,
-                 control_port=CONTROL_PORT, bind_host=""):
+                 control_port=CONTROL_PORT, bind_host="", relay_host=None,
+                 relay_port=CONTROL_PORT, relay_token=None,
+                 relay_ntp_port=NTP_PORT):
         self.clock = clock
         self.on_event = on_event or (lambda level, msg: None)
         self.ntp_port = ntp_port
         self.control_port = control_port
         self.bind_host = bind_host
+        self.relay_host = relay_host
+        self.relay_port = relay_port
+        self.relay_ntp_port = relay_ntp_port
+        self.relay_token = relay_token
         self.requests = 0
         self.running = False
         self._clients = {}
@@ -60,7 +68,8 @@ class MasterServer:
     def stop(self):
         self.running = False
         for t in self._threads:
-            t.join(timeout=2)
+            if t is not threading.current_thread():
+                t.join(timeout=2)
         for s in (self._ntp, self._ctl):
             if s:
                 s.close()
@@ -108,7 +117,22 @@ class MasterServer:
     # -- threads -------------------------------------------------------------------
     def _ntp_loop(self):
         sock, clock = self._ntp, self.clock
+        last_relay_register = 0.0
         while self.running:
+            now = time.time()
+            if (self.relay_host and
+                    now - last_relay_register >= RELAY_REGISTER_INTERVAL_S):
+                try:
+                    sock.sendto(protocol.encode({
+                        "t": "relay-register",
+                        "channel": "ntp",
+                        "name": socket.gethostname(),
+                        "ntp_port": self.ntp_port,
+                        "token": self.relay_token,
+                    }), (self.relay_host, self.relay_ntp_port))
+                    last_relay_register = now
+                except OSError:
+                    pass
             try:
                 data, addr = sock.recvfrom(512)
             except socket.timeout:
@@ -132,7 +156,22 @@ class MasterServer:
     def _control_loop(self):
         sock = self._ctl
         last_expire = time.time()
+        last_relay_register = 0.0
         while self.running:
+            now = time.time()
+            if (self.relay_host and
+                    now - last_relay_register >= RELAY_REGISTER_INTERVAL_S):
+                try:
+                    sock.sendto(protocol.encode({
+                        "t": "relay-register",
+                        "channel": "control",
+                        "name": socket.gethostname(),
+                        "ntp_port": self.ntp_port,
+                        "token": self.relay_token,
+                    }), (self.relay_host, self.relay_port))
+                    last_relay_register = now
+                except OSError:
+                    pass
             try:
                 data, addr = sock.recvfrom(2048)
                 msg = protocol.decode(data)
@@ -157,10 +196,13 @@ class MasterServer:
         elif kind == "report":
             def num(key):
                 try:
-                    return float(msg[key])
+                    value = float(msg[key])
+                    return value if math.isfinite(value) else None
                 except (KeyError, TypeError, ValueError):
                     return None
-            self._touch(addr[0], str(msg.get("name", ""))[:60] or None,
+            relay_ip = msg.get("relay_client_ip")
+            ip = str(relay_ip)[:45] if isinstance(relay_ip, str) and relay_ip else addr[0]
+            self._touch(ip, str(msg.get("name", ""))[:60] or None,
                         num("offset_ms"), num("delay_ms"))
             sock.sendto(protocol.encode({"t": "ack"}), addr)
         elif kind == "bye":

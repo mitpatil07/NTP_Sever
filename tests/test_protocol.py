@@ -40,6 +40,8 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(protocol.decode(data)["t"], "discover")
         self.assertIsNone(protocol.decode(b"garbage"))
         self.assertIsNone(protocol.decode(b'{"t": "discover"}'))
+        invalid_version = b'{"app":"ntpsm","v":2,"t":"discover"}'
+        self.assertIsNone(protocol.decode(invalid_version))
 
 
 if __name__ == "__main__":

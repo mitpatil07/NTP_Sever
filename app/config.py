@@ -21,7 +21,9 @@ FAILS_BEFORE_LOST = 3       # failed checks before "not connected"
 CLIENT_TIMEOUT_S = 12.0     # client considered gone after this silence
 UPSTREAM_NTP_HOST = "pool.ntp.org"
 UPSTREAM_NTP_PORT = 123
-UPSTREAM_SYNC_INTERVAL_S = 300.0  # poll the public pool every five minutes
+UPSTREAM_SYNC_INTERVAL_S = 64.0  # keep public-pool polling at a conservative rate
+RELAY_REGISTER_INTERVAL_S = 10.0
+RELAY_MASTER_TIMEOUT_S = 35.0
 
 # Accuracy labels (milliseconds)
 EXCELLENT_MS = 1.0

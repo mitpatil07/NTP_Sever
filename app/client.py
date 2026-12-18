@@ -1,4 +1,4 @@
-"""Synchronize this PC's clock with an NTP server."""
+"""Client PC: keeps this PC's clock locked to the master."""
 import socket
 import threading
 import time
@@ -40,9 +40,12 @@ class SyncClient:
 
     def stop(self):
         self._stop.set()
-        if self._thread:
-            self._thread.join(timeout=5)
+        thread = self._thread
+        if thread and thread is not threading.current_thread():
+            thread.join(timeout=5)
             self._thread = None
+            self._send_control({"t": "bye"})
+        elif thread is threading.current_thread():
             self._send_control({"t": "bye"})
 
     # -- measuring -----------------------------------------------------------------
@@ -74,7 +77,7 @@ class SyncClient:
             except (OSError, protocol.ProtocolError) as e:
                 last_err = e
             if i < count - 1:
-                time.sleep(SAMPLE_GAP_S)
+                self._stop.wait(SAMPLE_GAP_S)
         return samples, last_err
 
     def _check_and_correct(self, sock):
@@ -167,7 +170,7 @@ class SyncClient:
             self._stop.wait(self.interval)
 
     def _send_control(self, msg):
-        if self.control_port is None:
+        if self.control_port is None or not self.master_ip:
             return
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:

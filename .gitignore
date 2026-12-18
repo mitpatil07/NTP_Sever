@@ -9,6 +9,10 @@ __pycache__/
 .coverage.*
 htmlcov/
 
+# Runtime logs
+*.log
+ntp_sync_log.txt
+
 # Virtual environments
 .venv/
 venv/
@@ -16,9 +20,8 @@ env/
 ENV/
 
 # PyInstaller output
-build/
-dist/
-dist_new/
+/build/
+/dist/
 
 # Local configuration and secrets
 .env

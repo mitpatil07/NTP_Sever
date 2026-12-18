@@ -4,6 +4,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from app.master import MasterServer
 from app.client import SyncClient
 from app.discovery import find_masters
+from app.relay import UDPRelay
 
 
 class RealClock:
@@ -80,6 +81,56 @@ class LoopbackTests(unittest.TestCase):
         found = find_masters(["127.0.0.2"], control_port=self.ports[1], wait=1.0, scan_wait=0.5)
         self.assertEqual([f["ip"] for f in found], ["127.0.0.1"])
         self.assertEqual(found[0]["ntp_port"], self.ports[0])
+
+
+class RelayLoopbackTests(unittest.TestCase):
+    def setUp(self):
+        base = random.randint(42000, 50000)
+        self.relay_ports = (base, base + 1)
+        self.master_ports = (base + 2, base + 3)
+        self.relay = UDPRelay(
+            ntp_port=self.relay_ports[0],
+            control_port=self.relay_ports[1],
+            bind_host="127.0.0.1",
+            token="test-token")
+        self.relay.start()
+        self.master = MasterServer(
+            RealClock(),
+            ntp_port=self.master_ports[0],
+            control_port=self.master_ports[1],
+            bind_host="127.0.0.1",
+            relay_host="127.0.0.1",
+            relay_port=self.relay_ports[1],
+            relay_ntp_port=self.relay_ports[0],
+            relay_token="test-token")
+        self.master.start()
+
+    def tearDown(self):
+        self.master.stop()
+        self.relay.stop()
+
+    def test_relay_discovery_and_sync(self):
+        time.sleep(0.2)
+        found = find_masters(
+            ["127.0.0.1"],
+            control_port=self.relay_ports[1],
+            wait=1.0,
+            scan_wait=0.5,
+            relay_hosts=["127.0.0.1"])
+        self.assertTrue(found)
+        self.assertEqual(found[0]["ntp_port"], self.relay_ports[0])
+
+        states = []
+        clock = SkewedClock(0.05)
+        client = SyncClient(
+            clock,
+            on_state=states.append,
+            ntp_port=self.relay_ports[0],
+            control_port=self.relay_ports[1])
+        client.start("127.0.0.1", interval=0.2)
+        time.sleep(1.0)
+        client.stop()
+        self.assertTrue(states and states[-1]["connected"])
 
 
 if __name__ == "__main__":

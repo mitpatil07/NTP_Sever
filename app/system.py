@@ -22,10 +22,13 @@ def run_cmd(command, timeout=20):
     """Run a command; returns (returncode, output). Never raises on failure."""
     if not IS_WINDOWS:
         return 1, "Windows only"
-    p = subprocess.run(command, shell=True, capture_output=True, text=True,
-                       timeout=timeout,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    return p.returncode, ((p.stdout or "") + (p.stderr or "")).strip()
+    try:
+        p = subprocess.run(command, shell=False, capture_output=True, text=True,
+                           timeout=timeout,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return p.returncode, ((p.stdout or "") + (p.stderr or "")).strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 1, str(exc)
 
 def relaunch_as_admin():
     """Restart this program with a UAC prompt. True if the request was accepted."""
@@ -72,24 +75,26 @@ def ensure_firewall():
     if not IS_WINDOWS:
         return
     program = sys.executable
-    run_cmd('netsh advfirewall firewall delete rule name="%s"' % FIREWALL_RULE)
-    rc, out = run_cmd(
-        'netsh advfirewall firewall add rule name="%s" dir=in action=allow '
-        'program="%s" protocol=UDP remoteip=localsubnet profile=any enable=yes'
-        % (FIREWALL_RULE, program))
+    run_cmd(["netsh", "advfirewall", "firewall", "delete", "rule",
+             "name=%s" % FIREWALL_RULE])
+    rc, out = run_cmd([
+        "netsh", "advfirewall", "firewall", "add", "rule",
+        "name=%s" % FIREWALL_RULE,
+        "dir=in", "action=allow", "program=%s" % program,
+        "protocol=UDP", "remoteip=localsubnet", "profile=any", "enable=yes"])
     if rc != 0:
         raise RuntimeError(out or "could not add firewall rule")
 
 # ---- Windows Time service ---------------------------------------------------
 def w32time_running():
-    rc, out = run_cmd("sc query w32time")
+    rc, out = run_cmd(["sc", "query", "w32time"])
     return rc == 0 and "RUNNING" in out
 
 def stop_w32time():
-    run_cmd("sc stop w32time", timeout=30)
+    run_cmd(["sc", "stop", "w32time"], timeout=30)
 
 def start_w32time():
-    run_cmd("sc start w32time", timeout=30)
+    run_cmd(["sc", "start", "w32time"], timeout=30)
 
 # ---- settings ---------------------------------------------------------------
 def _settings_path():
@@ -108,7 +113,18 @@ def load_settings():
 
 def save_settings(data):
     try:
-        with open(_settings_path(), "w", encoding="utf-8") as f:
+        path = _settings_path()
+        temp_path = path + ".tmp"
+        with open(temp_path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
-    except OSError:
-        pass
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_path, path)
+        return True
+    except (OSError, TypeError, ValueError):
+        try:
+            if "temp_path" in locals():
+                os.remove(temp_path)
+        except OSError:
+            pass
+        return False

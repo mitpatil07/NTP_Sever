@@ -7,8 +7,8 @@ clock locked to the master, and the master shows every client's offset live.
 
 * **Master** syncs its PC clock from `pool.ntp.org` over NTP (UDP 123), then
   runs its own NTP time server (UDP 12300) and a small control listener
-  (UDP 12301) for discovery and client reports. If the pool is unavailable,
-  it continues serving its local clock.
+  (UDP 12301) for discovery and client reports. It refreshes its pool time
+  every 64 seconds. If the pool is unavailable, it continues serving its local clock.
 * **Client** asks the master for the time 8 times (best = lowest network delay),
   calculates its offset with the standard NTP formula, and **steps its own clock**
   with sub-millisecond precision (`GetSystemTimePreciseAsFileTime` +
@@ -72,3 +72,32 @@ tests/               python -m unittest discover -s tests
 Closing the app restarts the Windows Time service if it paused it. Remove the
 firewall rule with:
 `netsh advfirewall firewall delete rule name="NTP Sync Manager"`
+
+## Cross-network relay setup
+
+For devices on different Wi-Fi, LAN, or home networks, run the included UDP relay
+on a public server:
+
+```powershell
+python -m app.relay --bind 0.0.0.0 --ntp-port 12300 --control-port 12301 --token YOUR_SECRET
+```
+
+Open UDP ports `12300` and `12301` on the relay server firewall/security group.
+Use a stable relay hostname or public IP and a strong token.
+
+On the master:
+
+1. Select **MASTER**.
+2. Enable **Relay this master to devices on other networks**.
+3. Enter the relay hostname/IP and the same token.
+4. Start the master.
+
+On each client:
+
+1. Enter the relay hostname/IP in **Relay host**.
+2. Use **Find Master** or enter the relay hostname in the master IP field.
+3. Connect normally.
+
+The relay receives no system-clock authority; it only forwards NTP packets and
+client status. The master remains the time source. No router port forwarding is
+required on the master or client networks.
